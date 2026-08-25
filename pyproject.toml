@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "torrent-cli"
+version = "0.1.0"
+description = "A foreground BitTorrent downloader CLI backed by libtorrent."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "libtorrent==2.1.1",
+    "rich>=13.9,<15",
+    "typer>=0.16,<1",
+]
+
+[project.scripts]
+torrent = "torrent_cli.cli:app"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.15,<2",
+    "pytest>=8.3,<9",
+    "pytest-cov>=6,<7",
+    "ruff>=0.11,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/torrent_cli"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/scripts",
+    "/docs",
+    "/README.md",
+    "/pyproject.toml",
+    "/uv.lock",
+]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
+markers = [
+    "integration: tests using the local libtorrent integration fixture",
+    "network: tests requiring an externally supplied legal torrent or magnet",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+exclude = ["tests/fixtures"]
+
+[[tool.mypy.overrides]]
+module = ["libtorrent"]
+ignore_missing_imports = true
