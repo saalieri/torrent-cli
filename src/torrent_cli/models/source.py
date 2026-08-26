@@ -7,6 +7,10 @@ class TorrentSourceType(StrEnum):
     FILE = "file"
     MAGNET = "magnet"
 
+    @property
+    def storage_value(self) -> str:
+        return "torrent_file" if self is TorrentSourceType.FILE else self.value
+
 
 @dataclass(frozen=True)
 class TorrentSource:

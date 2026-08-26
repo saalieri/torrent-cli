@@ -10,9 +10,9 @@ from torrent_cli.engine.settings import TorrentSettings
 from torrent_cli.engine.source import parse_torrent_source
 from torrent_cli.exceptions.torrent import MetadataUnavailableError, TorrentCliError
 from torrent_cli.models.events import EngineEvent, EngineEventType, EventSeverity
-from torrent_cli.models.source import TorrentSourceType
+from torrent_cli.services.download import DownloadService
+from torrent_cli.storage.database import Database
 from torrent_cli.ui.console import ConsoleUi
-from torrent_cli.utils.paths import resolve_output_directory
 
 
 def make_settings(
@@ -38,14 +38,6 @@ def make_settings(
     )
 
 
-def _raise_fatal(events: list[EngineEvent], metadata_phase: bool = False) -> None:
-    for event in events:
-        if event.severity is EventSeverity.FATAL:
-            if metadata_phase and event.kind is EngineEventType.METADATA_FAILED:
-                raise MetadataUnavailableError(event.message)
-            raise TorrentCliError(event.message)
-
-
 def run_download(
     source_value: str,
     output: Path,
@@ -53,48 +45,25 @@ def run_download(
     debug: bool,
     ui: ConsoleUi | None = None,
 ) -> None:
-    source = parse_torrent_source(source_value)
-    output_directory = resolve_output_directory(output)
-    logger = configure_logging(debug)
-    engine = TorrentEngine(settings, logger)
-    view = ui or ConsoleUi()
-    source_label = "Magnet URI" if source.type is TorrentSourceType.MAGNET else str(source.value)
-    source_type = "Magnet" if source.type is TorrentSourceType.MAGNET else "Torrent File"
-    view.startup(source_label, source_type, str(output_directory))
-    started = time.monotonic()
+    database = Database()
+    database.initialize()
     try:
-        engine.start(source, output_directory)
-        metadata = engine.get_metadata()
-        if source.type is TorrentSourceType.MAGNET:
-            while metadata is None:
-                events = engine.process_alerts()
-                for event in events:
-                    view.event(event)
-                _raise_fatal(events, metadata_phase=True)
-                if time.monotonic() - started >= settings.metadata_timeout:
-                    raise MetadataUnavailableError("timed out waiting for torrent metadata")
-                view.metadata_waiting(time.monotonic() - started, engine.get_progress())
-                time.sleep(settings.poll_interval)
-                metadata = engine.get_metadata()
-            view.stop_live()
-            view.metadata(metadata)
-            engine.enable_payload_download()
-        elif metadata is not None:
-            view.metadata(metadata)
-
-        while not engine.is_complete():
-            events = engine.process_alerts()
-            for event in events:
-                view.event(event)
-            _raise_fatal(events)
-            view.download(engine.get_progress())
-            time.sleep(settings.poll_interval)
-        progress = engine.get_progress()
-        if metadata is not None:
-            view.completed(metadata, progress, str(output_directory))
+        logger = configure_logging(debug)
+        service = DownloadService(database, logger=logger)
+        service.execute(source_value, output, settings, debug=debug, ui=ui)
     finally:
-        view.stop_live()
-        engine.shutdown()
+        database.dispose()
+
+
+def _raise_fatal(events: list[EngineEvent], metadata_phase: bool = False) -> None:
+    for event in events:
+        if event.severity is EventSeverity.FATAL:
+            if metadata_phase and event.kind in {
+                EngineEventType.METADATA_FAILED,
+                EngineEventType.TORRENT_ERROR,
+            }:
+                raise MetadataUnavailableError(event.message)
+            raise TorrentCliError(event.message)
 
 
 def run_inspect(source_value: str, debug: bool, ui: ConsoleUi | None = None) -> None:

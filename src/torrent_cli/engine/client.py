@@ -113,6 +113,7 @@ class TorrentEngine:
             self._session = create_session(self.settings)
             self._handle = self._session.add_torrent(params)
             self._payload_enabled = True
+            self._log_discovery_configuration()
             self._logger.info("Torrent session initialized")
         except Exception as exc:
             self.shutdown()
@@ -135,6 +136,7 @@ class TorrentEngine:
         try:
             self._session = create_session(self.settings)
             self._handle = self._session.add_torrent(params)
+            self._log_discovery_configuration()
             self._logger.info("Torrent session initialized; waiting for metadata")
         except Exception as exc:
             self.shutdown()
@@ -208,6 +210,16 @@ class TorrentEngine:
                 else:
                     self._logger.debug(classified[2])
         return events
+
+    def _log_discovery_configuration(self) -> None:
+        self._logger.debug(
+            "discovery configured: dht=%s pex=%s lsd=%s upnp=%s natpmp=%s",
+            self.settings.enable_dht,
+            self.settings.enable_pex,
+            self.settings.enable_lsd,
+            self.settings.enable_upnp,
+            self.settings.enable_natpmp,
+        )
 
     def is_complete(self) -> bool:
         if self._handle is None:

@@ -20,3 +20,10 @@ def tiny_torrent(tmp_path: Path) -> tuple[Path, bytes]:
     torrent_path = tmp_path / "fixture.torrent"
     torrent_path.write_bytes(lt.bencode(creator.generate()))
     return torrent_path, payload
+
+
+@pytest.fixture(autouse=True)
+def isolated_application_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep CLI persistence and logs inside each test's writable temp directory."""
+
+    monkeypatch.setenv("TORRENT_CLI_DATA_DIR", str(tmp_path / "torrent-cli-data"))

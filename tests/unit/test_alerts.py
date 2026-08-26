@@ -1,4 +1,8 @@
+import logging
+
 from torrent_cli.engine.alerts import classify_alert, redact_sensitive
+from torrent_cli.engine.client import TorrentEngine
+from torrent_cli.engine.settings import TorrentSettings
 from torrent_cli.models.events import EngineEventType, EventSeverity
 
 
@@ -60,3 +64,16 @@ def test_dropped_alerts_are_debug_only() -> None:
     assert result is not None
     assert result[0] is EngineEventType.ALERTS_DROPPED
     assert result[1] is EventSeverity.DEBUG
+
+
+def test_dropped_alerts_are_logged_by_engine_without_console_output(caplog) -> None:
+    class Session:
+        def pop_alerts(self):
+            return [alerts_dropped_alert()]
+
+    caplog.set_level(logging.INFO, logger="test-alerts")
+    engine = TorrentEngine(TorrentSettings(), logger_=logging.getLogger("test-alerts"))
+    engine._session = Session()
+    events = engine.process_alerts()
+    assert events[0].kind is EngineEventType.ALERTS_DROPPED
+    assert "dropped alerts" in caplog.text
