@@ -14,6 +14,7 @@ class JobSubmission:
     source_value: str
     source_fingerprint: str
     output_path: Path
+    submission_id: str | None = None
 
 
 def prepare_job_submission(source_value: str, output_path: Path) -> JobSubmission:

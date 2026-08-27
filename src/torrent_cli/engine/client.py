@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import warnings
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,13 @@ def _set_common_params(params: Any, settings: TorrentSettings) -> None:
 class TorrentEngine:
     """Application-facing wrapper around one libtorrent session."""
 
-    def __init__(self, settings: TorrentSettings, logger_: logging.Logger | None = None) -> None:
+    def __init__(
+        self,
+        settings: TorrentSettings,
+        logger_: logging.Logger | None = None,
+        *,
+        persistent: bool = False,
+    ) -> None:
         self.settings = settings
         self._logger = logger_ or logger
         self._session: lt.session | None = None
@@ -73,6 +80,8 @@ class TorrentEngine:
         self._metadata_only = False
         self._payload_enabled = False
         self._stopped = False
+        if persistent:
+            self._session = create_session(settings)
 
     def start(
         self,
@@ -82,8 +91,9 @@ class TorrentEngine:
     ) -> None:
         if self._stopped:
             raise TorrentEngineError("torrent engine has been shut down")
-        if self._session is not None or self._handle is not None:
-            raise TorrentEngineError("torrent engine has already been started")
+        if self._handle is not None:
+            raise TorrentEngineError("torrent engine already has an active torrent")
+        self._metadata = None
         self._output_directory = resolve_output_directory(output_directory)
         self._metadata_only = metadata_only
         if source.type is TorrentSourceType.FILE:
@@ -92,6 +102,15 @@ class TorrentEngine:
             self._start_magnet(str(source.value))
         else:
             raise TorrentEngineError(f"unsupported source type: {source.type}")
+
+    def apply_settings(self, settings: TorrentSettings) -> None:
+        """Apply per-job settings without replacing the long-lived session."""
+
+        self.settings = settings
+        if self._session is not None:
+            from torrent_cli.engine.session import apply_session_settings
+
+            apply_session_settings(self._session, settings)
 
     def _start_file(self, path: Path) -> None:
         try:
@@ -110,13 +129,14 @@ class TorrentEngine:
         _set_common_params(params, self.settings)
         params.flags &= ~lt.torrent_flags.paused
         try:
-            self._session = create_session(self.settings)
+            if self._session is None:
+                self._session = create_session(self.settings)
             self._handle = self._session.add_torrent(params)
             self._payload_enabled = True
             self._log_discovery_configuration()
             self._logger.info("Torrent session initialized")
         except Exception as exc:
-            self.shutdown()
+            self.stop_active_torrent()
             raise TorrentEngineError(f"unable to start torrent session: {exc}") from exc
 
     def _start_magnet(self, magnet: str) -> None:
@@ -134,12 +154,13 @@ class TorrentEngine:
         if not self.settings.enable_lsd:
             params.flags |= lt.torrent_flags.disable_lsd
         try:
-            self._session = create_session(self.settings)
+            if self._session is None:
+                self._session = create_session(self.settings)
             self._handle = self._session.add_torrent(params)
             self._log_discovery_configuration()
             self._logger.info("Torrent session initialized; waiting for metadata")
         except Exception as exc:
-            self.shutdown()
+            self.stop_active_torrent()
             raise TorrentEngineError(f"unable to start magnet session: {exc}") from exc
 
     def enable_payload_download(self) -> None:
@@ -235,10 +256,10 @@ class TorrentEngine:
         if self._stopped:
             return
         self._stopped = True
+        self.stop_active_torrent()
         if self._session is not None:
             session = self._session
             try:
-                session.pause()
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", DeprecationWarning)
                     session.stop_dht()
@@ -247,6 +268,22 @@ class TorrentEngine:
                     session.stop_upnp()
             except Exception as exc:
                 self._logger.debug("session shutdown warning: %s", exc)
-            self._handle = None
             self._session = None
         self._logger.info("Torrent session stopped")
+
+    def stop_active_torrent(self) -> None:
+        """Stop the active handle while retaining the daemon's session."""
+
+        handle = self._handle
+        session = self._session
+        self._handle = None
+        self._metadata = None
+        self._payload_enabled = False
+        if handle is None or session is None:
+            return
+        with suppress(Exception):
+            handle.pause()
+        try:
+            session.remove_torrent(handle)
+        except Exception as exc:
+            self._logger.debug("active torrent removal warning: %s", exc)

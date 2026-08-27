@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from builtins import list as builtin_list
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -22,7 +23,7 @@ from torrent_cli.storage.orm import DownloadJobORM, JobEventORM
 from torrent_cli.storage.repositories.base import RepositoryBase
 
 _ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
-    JobStatus.CREATED: frozenset({JobStatus.VALIDATING}),
+    JobStatus.CREATED: frozenset({JobStatus.VALIDATING, JobStatus.INTERRUPTED}),
     JobStatus.VALIDATING: frozenset(
         {
             JobStatus.FETCHING_METADATA,
@@ -48,12 +49,22 @@ def _check_transition(expected: JobStatus, new_status: JobStatus) -> None:
 
 
 class JobRepository(RepositoryBase):
-    def create(self, job: DownloadJob, event: JobEvent | None = None) -> DownloadJob:
+    def create(
+        self,
+        job: DownloadJob,
+        event: JobEvent | None = None,
+        events: list[JobEvent] | None = None,
+    ) -> DownloadJob:
         def operation(session: Session) -> DownloadJob:
             row = self._row_from_job(job)
             session.add(row)
+            pending_events = list(events or [])
             if event is not None:
-                session.add(self._row_from_event(event))
+                pending_events.append(event)
+            for pending in pending_events:
+                if pending.job_id != job.id:
+                    raise InvalidStateTransitionError("lifecycle event belongs to another job")
+                session.add(self._row_from_event(pending))
             session.flush()
             return job_from_orm(row)
 
@@ -82,6 +93,15 @@ class JobRepository(RepositoryBase):
 
         return self._read(operation)
 
+    def get_by_submission_id(self, submission_id: str) -> DownloadJob | None:
+        def operation(session: Session) -> DownloadJob | None:
+            row = session.scalar(
+                select(DownloadJobORM).where(DownloadJobORM.submission_id == submission_id)
+            )
+            return job_from_orm(row) if row is not None else None
+
+        return self._read(operation)
+
     def list(self, status: JobStatus | None = None, limit: int = 50) -> list[DownloadJob]:
         def operation(session: Session) -> list[DownloadJob]:
             query = select(DownloadJobORM).order_by(
@@ -90,6 +110,29 @@ class JobRepository(RepositoryBase):
             if status is not None:
                 query = query.where(DownloadJobORM.status == status.value)
             rows = session.scalars(query.limit(limit)).all()
+            return [job_from_orm(row) for row in rows]
+
+        return self._read(operation)
+
+    def list_transient(self) -> builtin_list[DownloadJob]:
+        """Return every job that could have been active in a crashed daemon."""
+
+        transient = tuple(
+            status.value
+            for status in (
+                JobStatus.CREATED,
+                JobStatus.VALIDATING,
+                JobStatus.FETCHING_METADATA,
+                JobStatus.DOWNLOADING,
+            )
+        )
+
+        def operation(session: Session) -> list[DownloadJob]:
+            rows = session.scalars(
+                select(DownloadJobORM)
+                .where(DownloadJobORM.status.in_(transient))
+                .order_by(DownloadJobORM.created_at.asc(), DownloadJobORM.id.asc())
+            ).all()
             return [job_from_orm(row) for row in rows]
 
         return self._read(operation)
@@ -252,6 +295,7 @@ class JobRepository(RepositoryBase):
         return DownloadJobORM(
             id=job.id,
             source_type=job.source_type.storage_value,
+            submission_id=job.submission_id,
             source_value=job.source_value,
             source_fingerprint=job.source_fingerprint,
             output_path=str(job.output_path),

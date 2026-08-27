@@ -9,7 +9,10 @@ __all__ = ["EngineEventType", "EventSeverity", "classify_alert", "redact_sensiti
 
 
 _MAGNET_RE = re.compile(r"magnet:\?\S+", re.IGNORECASE)
-_URL_RE = re.compile(r"(?P<scheme>https?|udp)://(?P<authority>[^/?\s]+)(?:[^\s]*)", re.IGNORECASE)
+_URL_RE = re.compile(
+    r"(?P<scheme>https?|udp|tcp|wss?|ftp)://(?P<authority>[^/?\s]+)(?:[^\s]*)",
+    re.IGNORECASE,
+)
 
 
 def redact_sensitive(value: str) -> str:

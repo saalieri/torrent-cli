@@ -12,7 +12,9 @@ from torrent_cli.storage.repositories.events import EventRepository
 from torrent_cli.storage.repositories.jobs import JobRepository
 
 ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
-    JobStatus.CREATED: frozenset({JobStatus.VALIDATING}),
+    # Accepted daemon jobs may be interrupted before the first validation tick
+    # (for example when the daemon is stopped immediately after submission).
+    JobStatus.CREATED: frozenset({JobStatus.VALIDATING, JobStatus.INTERRUPTED}),
     JobStatus.VALIDATING: frozenset(
         {
             JobStatus.FETCHING_METADATA,

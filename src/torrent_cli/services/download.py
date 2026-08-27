@@ -11,20 +11,12 @@ from torrent_cli.engine.client import TorrentEngine
 from torrent_cli.engine.settings import TorrentSettings
 from torrent_cli.engine.source import parse_torrent_source
 from torrent_cli.exceptions.storage import StorageError
-from torrent_cli.exceptions.torrent import (
-    ConfigurationError,
-    InsufficientDiskSpaceError,
-    InvalidMagnetError,
-    InvalidTorrentError,
-    MetadataUnavailableError,
-    OutputDirectoryError,
-    TorrentCliError,
-    TorrentEngineError,
-)
+from torrent_cli.exceptions.torrent import MetadataUnavailableError, TorrentEngineError
 from torrent_cli.models.events import EngineEvent, EngineEventType
 from torrent_cli.models.job import DownloadJob, JobErrorCode, JobEventType, JobStatus
 from torrent_cli.models.progress import DownloadProgress
 from torrent_cli.models.source import TorrentSourceType
+from torrent_cli.services.errors import error_code_for
 from torrent_cli.services.job_lifecycle import JobLifecycleService
 from torrent_cli.services.job_service import JobService
 from torrent_cli.storage.database import Database
@@ -43,30 +35,15 @@ class DownloadResult:
     job: DownloadJob
 
 
-def error_code_for(error: BaseException) -> JobErrorCode:
-    if isinstance(error, InvalidTorrentError):
-        return JobErrorCode.INVALID_TORRENT
-    if isinstance(error, InvalidMagnetError):
-        return JobErrorCode.INVALID_MAGNET
-    if isinstance(error, OutputDirectoryError):
-        return JobErrorCode.OUTPUT_DIRECTORY_ERROR
-    if isinstance(error, InsufficientDiskSpaceError):
-        return JobErrorCode.INSUFFICIENT_DISK_SPACE
-    if isinstance(error, MetadataUnavailableError):
-        return JobErrorCode.METADATA_TIMEOUT
-    if isinstance(error, TorrentEngineError):
-        return JobErrorCode.TORRENT_ENGINE_ERROR
-    if isinstance(error, StorageError):
-        return JobErrorCode.DATABASE_ERROR
-    if isinstance(error, ConfigurationError):
-        return JobErrorCode.UNKNOWN_ERROR
-    if isinstance(error, TorrentCliError):
-        return JobErrorCode.UNKNOWN_ERROR
-    return JobErrorCode.UNKNOWN_ERROR
-
-
 class DownloadService:
-    """Coordinates one foreground torrent run and its durable job state."""
+    """Legacy foreground helper retained for Milestone 1 API compatibility.
+
+    Milestone 2's CLI never constructs this service; all public downloads are
+    submitted to the detached daemon. Keeping the small adapter avoids
+    breaking downstream imports while the daemon owns runtime execution.
+
+    It coordinates one foreground torrent run for legacy callers only.
+    """
 
     def __init__(
         self,

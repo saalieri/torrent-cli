@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "torrent-cli"
 version = "0.2.0"
-description = "A foreground BitTorrent downloader CLI backed by libtorrent."
+description = "A local daemon-backed BitTorrent downloader CLI powered by libtorrent."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -13,6 +13,8 @@ dependencies = [
     "libtorrent==2.1.1",
     "rich>=13.9,<15",
     "platformdirs>=4.11.3,<5",
+    "portalocker>=3,<4",
+    "pydantic>=2,<3",
     "sqlalchemy>=2.0.52,<2.1",
     "typer>=0.16,<1",
 ]
@@ -50,11 +52,14 @@ markers = [
     "network: tests requiring an externally supplied legal torrent or magnet",
 ]
 
+[tool.coverage.report]
+fail_under = 80
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
-extend-exclude = ["docs/MILESTONE-0.md", "docs/MILESTONE-1.md"]
+extend-exclude = ["docs/MILESTONE-0.md", "docs/MILESTONE-1.md", "docs/MILESTONE-2.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -49,9 +49,16 @@ class DownloadJobORM(Base):
         Index("download_jobs_info_hash_v1_idx", "info_hash_v1"),
         Index("download_jobs_info_hash_v2_idx", "info_hash_v2"),
         Index("download_jobs_source_fingerprint_idx", "source_fingerprint"),
+        Index(
+            "download_jobs_submission_id_uq",
+            "submission_id",
+            unique=True,
+            sqlite_where=text("submission_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    submission_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     source_type: Mapped[str] = mapped_column(String(32), nullable=False)
     source_value: Mapped[str] = mapped_column(Text, nullable=False)
     source_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)

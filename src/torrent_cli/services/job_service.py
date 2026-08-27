@@ -13,10 +13,11 @@ class JobService:
     def __init__(self, repository: JobRepository) -> None:
         self.repository = repository
 
-    def create(self, submission: JobSubmission) -> DownloadJob:
+    def create(self, submission: JobSubmission, submission_id: str | None = None) -> DownloadJob:
         now = datetime.now(UTC)
         job = DownloadJob(
             id=str(uuid.uuid4()),
+            submission_id=submission_id or submission.submission_id,
             source_type=submission.source_type,
             source_value=submission.source_value,
             source_fingerprint=submission.source_fingerprint,
@@ -39,7 +40,7 @@ class JobService:
             completed_at=None,
             last_progress_at=None,
         )
-        event = JobEvent(
+        created = JobEvent(
             id=0,
             job_id=job.id,
             event_type=JobEventType.JOB_CREATED,
@@ -49,4 +50,16 @@ class JobService:
             details=None,
             created_at=now,
         )
-        return self.repository.create(job, event)
+        if submission_id or submission.submission_id:
+            submitted = JobEvent(
+                id=0,
+                job_id=job.id,
+                event_type=JobEventType.JOB_SUBMITTED_TO_DAEMON,
+                from_status=None,
+                to_status=JobStatus.CREATED,
+                message="Job submitted to daemon",
+                details=None,
+                created_at=now,
+            )
+            return self.repository.create(job, events=[created, submitted])
+        return self.repository.create(job, event=created)

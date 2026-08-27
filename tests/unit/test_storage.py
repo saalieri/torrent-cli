@@ -245,6 +245,7 @@ def test_all_schema_indexes_and_constraints(database: Database) -> None:
         "download_jobs_info_hash_v1_idx",
         "download_jobs_info_hash_v2_idx",
         "download_jobs_source_fingerprint_idx",
+        "download_jobs_submission_id_uq",
     }
     valid = {
         "id": "constraint-job",

@@ -20,7 +20,7 @@ def render_jobs(console: Console, jobs: list[DownloadJob]) -> None:
     table.add_column("Down", justify="right")
     prefixes = [job.id[:8] for job in jobs]
     for job in jobs:
-        progress = format_percentage(job.progress) if job.progress is not None else "-"
+        progress = format_percentage(job.progress) if job.progress is not None else "Pending"
         if job.progress is None and job.status is JobStatus.FETCHING_METADATA:
             progress = "Fetching metadata"
         rate = format_rate(job.download_rate_bps) if job.download_rate_bps else "-"
@@ -49,7 +49,9 @@ def render_status(console: Console, job: DownloadJob) -> None:
             (
                 format_percentage(job.progress)
                 if job.progress is not None
-                else ("Fetching metadata" if job.status is JobStatus.FETCHING_METADATA else "-")
+                else (
+                    "Fetching metadata" if job.status is JobStatus.FETCHING_METADATA else "Pending"
+                )
             ),
         ),
         (

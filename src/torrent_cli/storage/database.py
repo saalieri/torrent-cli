@@ -12,25 +12,41 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from torrent_cli.config import get_database_path
 from torrent_cli.exceptions.storage import DatabaseUnavailableError
-from torrent_cli.storage.sqlite import configure_sqlite_connection
+from torrent_cli.storage.sqlite import (
+    configure_sqlite_connection,
+    configure_sqlite_readonly_connection,
+)
 
 
 class Database:
     """Owns the SQLAlchemy engine and the centralized schema bootstrap."""
 
-    def __init__(self, database_path: Path | None = None) -> None:
+    def __init__(self, database_path: Path | None = None, *, read_only: bool = False) -> None:
         self.path = (database_path or get_database_path()).expanduser().resolve()
+        self.read_only = read_only
+        url = (
+            f"sqlite:///file:{self.path.as_posix()}?mode=ro&uri=true"
+            if read_only
+            else f"sqlite:///{self.path.as_posix()}"
+        )
         self.engine: Engine = create_engine(
-            f"sqlite:///{self.path.as_posix()}",
+            url,
             connect_args={"timeout": 5.0},
             future=True,
         )
-        event.listen(self.engine, "connect", configure_sqlite_connection)
+        event.listen(
+            self.engine,
+            "connect",
+            configure_sqlite_readonly_connection if read_only else configure_sqlite_connection,
+        )
         self.session_factory = sessionmaker(
             bind=self.engine, expire_on_commit=False, autoflush=True
         )
 
     def initialize(self) -> None:
+        if self.read_only:
+            self.health_check()
+            return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             config = Config()

@@ -50,6 +50,20 @@ def source_type_from_storage(value: str) -> TorrentSourceType:
     raise StorageError(f"unknown stored source type: {value}")
 
 
+def status_from_storage(value: str) -> JobStatus:
+    try:
+        return JobStatus(value)
+    except ValueError as exc:
+        raise StorageError(f"unknown stored job status: {value}") from exc
+
+
+def event_type_from_storage(value: str) -> JobEventType:
+    try:
+        return JobEventType(value)
+    except ValueError as exc:
+        raise StorageError(f"unknown stored event type: {value}") from exc
+
+
 def error_code_from_storage(value: str | None) -> JobErrorCode | None:
     if value is None:
         return None
@@ -62,11 +76,12 @@ def error_code_from_storage(value: str | None) -> JobErrorCode | None:
 def job_from_orm(row: DownloadJobORM) -> DownloadJob:
     return DownloadJob(
         id=row.id,
+        submission_id=row.submission_id,
         source_type=source_type_from_storage(row.source_type),
         source_value=row.source_value,
         source_fingerprint=row.source_fingerprint,
         output_path=Path(row.output_path),
-        status=JobStatus(row.status),
+        status=status_from_storage(row.status),
         name=row.name,
         info_hash_v1=row.info_hash_v1,
         info_hash_v2=row.info_hash_v2,
@@ -98,9 +113,9 @@ def event_from_orm(row: JobEventORM) -> JobEvent:
     return JobEvent(
         id=row.id,
         job_id=row.job_id,
-        event_type=JobEventType(row.event_type),
-        from_status=JobStatus(row.from_status) if row.from_status is not None else None,
-        to_status=JobStatus(row.to_status) if row.to_status is not None else None,
+        event_type=event_type_from_storage(row.event_type),
+        from_status=(status_from_storage(row.from_status) if row.from_status is not None else None),
+        to_status=(status_from_storage(row.to_status) if row.to_status is not None else None),
         message=row.message,
         details=event_details_from_json(row.details_json),
         created_at=milliseconds_to_datetime(row.created_at),

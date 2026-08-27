@@ -32,6 +32,10 @@ class JobEventType(StrEnum):
     DOWNLOAD_COMPLETED = "DOWNLOAD_COMPLETED"
     DOWNLOAD_FAILED = "DOWNLOAD_FAILED"
     TRACKER_WARNING = "TRACKER_WARNING"
+    JOB_SUBMITTED_TO_DAEMON = "JOB_SUBMITTED_TO_DAEMON"
+    DAEMON_DOWNLOAD_STARTED = "DAEMON_DOWNLOAD_STARTED"
+    DAEMON_SHUTDOWN_INTERRUPTED_JOB = "DAEMON_SHUTDOWN_INTERRUPTED_JOB"
+    STALE_JOB_RECONCILED = "STALE_JOB_RECONCILED"
 
 
 class JobErrorCode(StrEnum):
@@ -69,6 +73,7 @@ class DownloadJob:
     started_at: datetime | None
     completed_at: datetime | None
     last_progress_at: datetime | None
+    submission_id: str | None = None
 
     @property
     def progress(self) -> float | None:
