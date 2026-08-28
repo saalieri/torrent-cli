@@ -18,17 +18,9 @@ def run_start() -> None:
 
 def run_stop() -> None:
     launcher = DaemonLauncher()
-    active_job_id: str | None = None
-    try:
-        candidate = launcher.status().get("active_job_id")
-        if isinstance(candidate, str):
-            active_job_id = candidate
-    except Exception:
-        # Stop remains idempotent even when runtime metadata is stale.
-        pass
-    stopped = launcher.stop()
+    stopped, active_job_ids = launcher.stop_result()
     typer.echo("Torrent daemon stopped." if stopped else "Torrent daemon already stopped.")
-    if not stopped or not active_job_id:
+    if not stopped:
         return
     database_path = get_database_path()
     if not database_path.exists():
@@ -36,16 +28,17 @@ def run_stop() -> None:
     try:
         database = Database(database_path, read_only=True)
         try:
-            job = JobRepository(database).get(str(active_job_id))
+            jobs = JobRepository(database)
+            interrupted = [jobs.get(job_id) for job_id in active_job_ids]
         finally:
             database.dispose()
     except Exception:
         return
-    if job is not None and job.status.value == "interrupted":
-        typer.echo(
-            f"Interrupted job {job.id}; downloaded {format_bytes(job.wanted_done_bytes)}.",
-            err=False,
-        )
+    for job in interrupted:
+        if job is not None and job.status.value == "interrupted":
+            typer.echo(
+                f"Interrupted job {job.id}; downloaded {format_bytes(job.wanted_done_bytes)}."
+            )
 
 
 def run_restart() -> None:
@@ -65,14 +58,18 @@ def run_status() -> None:
         ("uptime_seconds", "Uptime"),
         ("protocol_version", "Protocol"),
         ("app_version", "Version"),
-        ("active_job_id", "Active Job"),
-        ("torrent_state", "State"),
+        ("active_count", "Active"),
+        ("max_active_downloads", "Maximum Active"),
+        ("download_rate_bps", "Download Rate"),
+        ("upload_rate_bps", "Upload Rate"),
+        ("peer_count", "Peers"),
+        ("seed_count", "Seeds"),
         ("database", "Database"),
         ("engine", "Engine"),
         ("ipc", "IPC"),
         ("main_loop", "Main Loop"),
     ):
         if key in result and result[key] is not None:
-            console.print(f"{label:<13}{result[key]}")
+            console.print(f"{label:<18}{result[key]}")
     if str(result.get("state")) != "running":
         raise DaemonError("DAEMON_UNAVAILABLE", "torrent daemon is not running")

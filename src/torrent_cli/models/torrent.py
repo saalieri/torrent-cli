@@ -8,6 +8,13 @@ class InfoHashes:
     v1: str | None = None
     v2: str | None = None
 
+    def __post_init__(self) -> None:
+        for field_name in ("v1", "v2"):
+            value = getattr(self, field_name)
+            if value is not None:
+                normalized = value.strip().lower()
+                object.__setattr__(self, field_name, normalized or None)
+
     @property
     def best(self) -> str | None:
         return self.v1 or self.v2

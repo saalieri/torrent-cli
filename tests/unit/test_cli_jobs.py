@@ -80,6 +80,27 @@ def test_unknown_total_is_not_reported_as_metadata_fetch_for_other_states(
     assert " / -" in output.getvalue()
 
 
+def test_history_filters_terminal_jobs_and_uses_persisted_offline_state(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("TORRENT_CLI_DATA_DIR", str(tmp_path / "app-data"))
+    database = Database()
+    database.initialize()
+    try:
+        jobs = JobRepository(database)
+        events = EventRepository(database)
+        job = JobService(jobs).create(prepare_job_submission("sample.torrent", tmp_path / "out"))
+        lifecycle = JobLifecycleService(jobs, events)
+        job = lifecycle.transition(job, JobStatus.VALIDATING, JobEventType.VALIDATION_STARTED)
+        job = lifecycle.transition(job, JobStatus.DOWNLOADING, JobEventType.DOWNLOAD_STARTED)
+        lifecycle.complete(job, None)  # type: ignore[arg-type]
+    finally:
+        database.dispose()
+    result = CliRunner().invoke(app, ["history", "--status", "completed", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)[0]["status"] == "completed"
+
+
 def _metadata():
     from torrent_cli.models.torrent import InfoHashes, TorrentMetadata
 

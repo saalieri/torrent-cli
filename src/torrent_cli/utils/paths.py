@@ -1,10 +1,27 @@
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from pathlib import Path
 
 from torrent_cli.exceptions.torrent import InsufficientDiskSpaceError, OutputDirectoryError
+
+
+def normalize_path(path: Path) -> Path:
+    """Normalize a user path without requiring it to exist or be accessible.
+
+    Submission admission must be able to persist an invalid/inaccessible path
+    for asynchronous daemon-side validation.  ``resolve(strict=False)`` is
+    preferred, with an absolute lexical fallback for broken symlink loops and
+    other platform-specific resolution errors.
+    """
+
+    candidate = path.expanduser()
+    try:
+        return candidate.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return Path(os.path.abspath(str(candidate)))
 
 
 def resolve_output_directory(path: Path) -> Path:

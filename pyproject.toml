@@ -55,11 +55,16 @@ markers = [
 [tool.coverage.report]
 fail_under = 80
 
+[tool.coverage.run]
+# Alembic environment/revision modules are migration assets executed by
+# Alembic itself; application coverage is measured over the runtime code.
+omit = ["src/torrent_cli/storage/migrations/*"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
-extend-exclude = ["docs/MILESTONE-0.md", "docs/MILESTONE-1.md", "docs/MILESTONE-2.md"]
+extend-exclude = ["docs/MILESTONE-0.md", "docs/MILESTONE-1.md", "docs/MILESTONE-2.md", "docs/MILESTONE-3.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

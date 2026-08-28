@@ -20,15 +20,15 @@ def make_settings(
     download_limit: int,
     upload_limit: int,
     connections: int,
-    listen_port: int,
+    listen_port: int | None,
     metadata_timeout: float,
     no_dht: bool,
     no_pex: bool,
     no_lsd: bool,
 ) -> TorrentSettings:
     return TorrentSettings(
-        listen_port_start=listen_port,
-        listen_port_end=min(listen_port + 10, 65535),
+        listen_port_start=listen_port or 6881,
+        listen_port_end=min((listen_port or 6881) + 10, 65535),
         enable_dht=not no_dht,
         enable_pex=not no_pex,
         enable_lsd=not no_lsd,
@@ -36,6 +36,7 @@ def make_settings(
         download_limit=download_limit,
         upload_limit=upload_limit,
         metadata_timeout=metadata_timeout,
+        requested_listen_port=listen_port,
     )
 
 

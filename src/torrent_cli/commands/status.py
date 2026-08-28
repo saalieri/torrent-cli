@@ -41,7 +41,7 @@ def run_status(identifier: str, json_output: bool, include_events: bool) -> None
             database.dispose()
     console = Console()
     if offline and not json_output:
-        typer.echo("Daemon Offline — showing persisted state.", err=True)
+        typer.echo("Daemon offline - showing persisted state.", err=True)
     elif offline:
         typer.echo("Daemon offline; showing persisted state.", err=True)
     if json_output:

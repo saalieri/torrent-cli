@@ -19,4 +19,9 @@ class DaemonRuntimeState:
     state: DaemonState
     instance_id: UUID
     started_at: datetime
-    active_job_id: str | None
+    active_job_ids: tuple[str, ...]
+    max_active_downloads: int
+    download_rate_bps: int = 0
+    upload_rate_bps: int = 0
+    peer_count: int = 0
+    seed_count: int = 0

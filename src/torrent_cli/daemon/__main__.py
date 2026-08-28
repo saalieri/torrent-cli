@@ -26,7 +26,7 @@ def main() -> int:
         # when persistence is still available. ``close`` will then only clean
         # up the handle; graceful signals continue to use INTERRUPTED.
         try:
-            runtime._fail_active(exc)
+            runtime.fail_active_jobs(exc)
         except Exception as failure_exc:
             runtime.logger.error(
                 "unable to fail active job after daemon error: %s\n%s",

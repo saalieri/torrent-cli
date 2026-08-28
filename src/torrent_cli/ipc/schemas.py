@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-IPC_PROTOCOL_VERSION = 1
+IPC_PROTOCOL_VERSION = 2
 MAX_IPC_MESSAGE_BYTES = 1_048_576
+IPC_CAPABILITIES = frozenset({"background_downloads", "concurrent_downloads", "global_watch"})
+HEALTH_STATES = Literal["healthy", "unhealthy", "unavailable", "starting"]
 
 
 class StrictModel(BaseModel):
@@ -23,6 +26,21 @@ class IpcRequest(StrictModel):
     )
     params: dict[str, Any] = Field(default_factory=dict)
     client_version: str = Field(min_length=1, max_length=32)
+
+    @field_validator("params")
+    @classmethod
+    def params_must_be_json(cls, value: dict[str, Any]) -> dict[str, Any]:
+        # The transport is deliberately JSON-only.  Reject values such as
+        # bytes, sets, NaN, and non-string keys before a request can enter the
+        # daemon command queue rather than relying on a later serialization
+        # failure in the listener.
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("IPC parameters must be JSON serializable") from exc
+        if len(encoded) > MAX_IPC_MESSAGE_BYTES:
+            raise ValueError("IPC parameters exceed the 1 MiB limit")
+        return value
 
     @field_validator("client_version")
     @classmethod
@@ -49,6 +67,22 @@ class IpcErrorResponse(StrictModel):
     code: str = Field(min_length=1, max_length=64)
     message: str = Field(min_length=1, max_length=1000)
     retryable: bool = False
+    details: dict[str, Any] | None = None
+
+    @field_validator("details")
+    @classmethod
+    def details_are_bounded_json(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        if len(value) > 32:
+            raise ValueError("IPC error details contain too many fields")
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("IPC error details must be JSON serializable") from exc
+        if len(encoded) > 16 * 1024:
+            raise ValueError("IPC error details exceed the 16 KiB limit")
+        return value
 
 
 class IpcResponse(StrictModel):
@@ -80,7 +114,7 @@ class TorrentSettingsParams(StrictModel):
     download_limit: int = Field(default=0, ge=0)
     upload_limit: int = Field(default=0, ge=0)
     connections: int = Field(default=250, ge=1)
-    listen_port: int = Field(default=6881, ge=1, le=65535)
+    listen_port: int | None = Field(default=None, ge=1, le=65535)
     metadata_timeout: float = Field(default=300.0, gt=0)
     no_dht: bool = False
     no_pex: bool = False
@@ -127,6 +161,7 @@ class JobAddParams(StrictModel):
 class JobListParams(StrictModel):
     status: str | None = Field(default=None, max_length=32)
     limit: int = Field(default=50, ge=1, le=1000)
+    terminal_only: bool = False
 
     @field_validator("status")
     @classmethod
@@ -139,6 +174,19 @@ class JobListParams(StrictModel):
             except ValueError as exc:
                 raise ValueError(f"unknown job status: {value}") from exc
         return value
+
+    @model_validator(mode="after")
+    def terminal_filter_is_consistent(self) -> JobListParams:
+        if self.terminal_only and self.status is not None:
+            from torrent_cli.models.job import JobStatus
+
+            if JobStatus(self.status.lower()) not in {
+                JobStatus.COMPLETED,
+                JobStatus.FAILED,
+                JobStatus.INTERRUPTED,
+            }:
+                raise ValueError("terminal_only requires a terminal job status")
+        return self
 
 
 class JobGetParams(StrictModel):
@@ -187,37 +235,110 @@ class InspectOperationParams(StrictModel):
         return value
 
 
+class InfoHashesPayload(StrictModel):
+    """Normalized optional v1/v2 hashes returned by metadata inspection."""
+
+    v1: str | None = None
+    v2: str | None = None
+
+    @model_validator(mode="after")
+    def require_an_identity(self) -> InfoHashesPayload:
+        if not self.v1 and not self.v2:
+            raise ValueError("metadata must include a v1 or v2 info hash")
+        return self
+
+
+class MetadataPayload(StrictModel):
+    name: str = Field(min_length=1)
+    total_size: int = Field(ge=0)
+    file_count: int = Field(ge=0)
+    piece_count: int = Field(ge=0)
+    info_hashes: InfoHashesPayload
+    tracker_count: int = Field(ge=0)
+
+
 # Responses are validated separately from the transport envelope.  Keeping a
 # typed allowlist here prevents a newly added daemon command from accidentally
 # returning an arbitrary object over IPC while still allowing the job payload
 # to evolve with the persistence schema.
 class PingResult(StrictModel):
     status: Literal["ok"]
-    state: str
+    state: Literal["starting", "running", "stopping"]
     instance_id: str
     daemon_version: str
-    protocol_version: int
+    protocol_version: Literal[2]
     pid: int = Field(gt=0)
+    capabilities: list[str]
+
+    @field_validator("instance_id")
+    @classmethod
+    def instance_id_is_v4(cls, value: str) -> str:
+        try:
+            identifier = UUID(value)
+        except ValueError as exc:
+            raise ValueError("instance_id must be a UUIDv4") from exc
+        if identifier.version != 4:
+            raise ValueError("instance_id must be a UUIDv4")
+        return value
+
+    @field_validator("capabilities")
+    @classmethod
+    def capabilities_are_allowlisted(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)) or any(item not in IPC_CAPABILITIES for item in value):
+            raise ValueError("daemon capabilities are invalid")
+        return value
 
 
 class DaemonStatusResult(StrictModel):
-    state: str
+    state: Literal["starting", "running", "stopping"]
     pid: int = Field(gt=0)
     instance_id: str
     uptime_seconds: int = Field(ge=0)
     app_version: str
-    protocol_version: int
-    active_job_id: str | None = None
-    torrent_state: str | None = None
-    database: str
-    engine: str
-    ipc: str
-    main_loop: str
+    protocol_version: Literal[2]
+    active_count: int = Field(ge=0)
+    max_active_downloads: int = Field(ge=1, le=32)
+    download_rate_bps: int = Field(ge=0)
+    upload_rate_bps: int = Field(ge=0)
+    peer_count: int = Field(ge=0)
+    seed_count: int = Field(ge=0)
+    active_jobs: list[ActiveJobPayload] = Field(max_length=32)
+    capabilities: list[str]
+    database: HEALTH_STATES
+    engine: HEALTH_STATES
+    ipc: HEALTH_STATES
+    main_loop: HEALTH_STATES
+
+    @field_validator("instance_id")
+    @classmethod
+    def instance_id_is_v4(cls, value: str) -> str:
+        try:
+            identifier = UUID(value)
+        except ValueError as exc:
+            raise ValueError("instance_id must be a UUIDv4") from exc
+        if identifier.version != 4:
+            raise ValueError("instance_id must be a UUIDv4")
+        return value
+
+    @field_validator("capabilities")
+    @classmethod
+    def capabilities_are_allowlisted(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)) or any(item not in IPC_CAPABILITIES for item in value):
+            raise ValueError("daemon capabilities are invalid")
+        return value
+
+    @model_validator(mode="after")
+    def active_count_matches_rows(self) -> DaemonStatusResult:
+        if self.active_count != len(self.active_jobs):
+            raise ValueError("active_count does not match active_jobs")
+        if self.active_count > self.max_active_downloads:
+            raise ValueError("active_count exceeds daemon capacity")
+        return self
 
 
 class JobAddResult(StrictModel):
     job_id: str = Field(min_length=1)
-    status: str
+    status: str = Field(min_length=1)
     accepted: Literal[True]
 
     @field_validator("job_id")
@@ -229,6 +350,17 @@ class JobAddResult(StrictModel):
             raise ValueError("job_id must be a UUIDv4") from exc
         if identifier.version != 4:
             raise ValueError("job_id must be a UUIDv4")
+        return value
+
+    @field_validator("status")
+    @classmethod
+    def status_is_known(cls, value: str) -> str:
+        from torrent_cli.models.job import JobStatus
+
+        try:
+            JobStatus(value)
+        except ValueError as exc:
+            raise ValueError("unknown job status") from exc
         return value
 
 
@@ -302,6 +434,17 @@ class EventPayload(StrictModel):
     details: dict[str, Any] | None = None
     created_at: str = Field(min_length=1)
 
+    @field_validator("job_id")
+    @classmethod
+    def job_id_is_v4(cls, value: str) -> str:
+        try:
+            identifier = UUID(value)
+        except ValueError as exc:
+            raise ValueError("event job ID must be a UUIDv4") from exc
+        if identifier.version != 4:
+            raise ValueError("event job ID must be a UUIDv4")
+        return value
+
     @field_validator("event_type")
     @classmethod
     def event_type_is_known(cls, value: str) -> str:
@@ -336,10 +479,105 @@ class JobGetResult(StrictModel):
     events: list[EventPayload] | None = None
 
 
+class ActiveJobPayload(StrictModel):
+    id: str = Field(min_length=1)
+    name: str | None = None
+    status: str = Field(min_length=1)
+    progress: float | None = None
+    wanted_done_bytes: int = Field(ge=0)
+    wanted_total_bytes: int | None = Field(default=None, ge=0)
+    download_rate_bps: int = Field(ge=0)
+    upload_rate_bps: int = Field(ge=0)
+    peer_count: int = Field(ge=0)
+    seed_count: int = Field(ge=0)
+    eta_seconds: int | None = Field(default=None, ge=0)
+
+    @field_validator("id")
+    @classmethod
+    def id_is_v4(cls, value: str) -> str:
+        try:
+            identifier = UUID(value)
+        except ValueError as exc:
+            raise ValueError("active job ID must be a UUIDv4") from exc
+        if identifier.version != 4:
+            raise ValueError("active job ID must be a UUIDv4")
+        return value
+
+    @field_validator("status")
+    @classmethod
+    def active_status_is_known(cls, value: str) -> str:
+        if value not in {
+            "created",
+            "validating",
+            "metadata",
+            "fetching_metadata",
+            "checking",
+            "downloading",
+        }:
+            raise ValueError("unknown active torrent state")
+        return value
+
+
+class AggregateSnapshotPayload(StrictModel):
+    """The fixed aggregate portion of a dashboard snapshot.
+
+    Keeping this as a model (rather than an unbounded ``dict[str, int]``)
+    makes dashboard responses fail closed when a daemon accidentally emits a
+    field from a future protocol or a non-numeric counter.
+    """
+
+    active_count: int = Field(ge=0)
+    download_rate_bps: int = Field(ge=0)
+    upload_rate_bps: int = Field(ge=0)
+    peer_count: int = Field(ge=0)
+    seed_count: int = Field(ge=0)
+
+
+class DashboardSnapshotParams(StrictModel):
+    completed: int = Field(default=5, ge=0, le=20)
+
+
+class DashboardSnapshotResult(StrictModel):
+    daemon_instance_id: str = Field(min_length=1)
+    state: Literal["starting", "running", "stopping"]
+    uptime_seconds: int = Field(ge=0)
+    sampled_at: int = Field(ge=0)
+    active_count: int = Field(ge=0)
+    max_active_downloads: int = Field(ge=1, le=32)
+    aggregate: AggregateSnapshotPayload
+    active: list[ActiveJobPayload] = Field(max_length=32)
+    recent_completed: list[JobPayload] = Field(max_length=20)
+    database: HEALTH_STATES
+    engine: HEALTH_STATES
+    ipc: HEALTH_STATES
+    main_loop: HEALTH_STATES
+
+    @field_validator("daemon_instance_id")
+    @classmethod
+    def daemon_instance_id_is_v4(cls, value: str) -> str:
+        try:
+            identifier = UUID(value)
+        except ValueError as exc:
+            raise ValueError("daemon_instance_id must be a UUIDv4") from exc
+        if identifier.version != 4:
+            raise ValueError("daemon_instance_id must be a UUIDv4")
+        return value
+
+    @model_validator(mode="after")
+    def active_count_matches_rows(self) -> DashboardSnapshotResult:
+        if self.active_count != len(self.active):
+            raise ValueError("active_count does not match active rows")
+        if self.aggregate.active_count != self.active_count:
+            raise ValueError("aggregate active_count does not match snapshot")
+        if self.active_count > self.max_active_downloads:
+            raise ValueError("active_count exceeds daemon capacity")
+        return self
+
+
 class InspectionResult(StrictModel):
     inspection_id: str = Field(min_length=1)
     state: Literal["pending", "complete", "failed"]
-    metadata: dict[str, Any] | None = None
+    metadata: MetadataPayload | None = None
     error: str | None = None
 
     @field_validator("inspection_id")
@@ -360,6 +598,19 @@ class InspectionCancelResult(StrictModel):
 
 class ShutdownResult(StrictModel):
     status: Literal["shutdown accepted"]
+    active_job_ids: list[str] = Field(default_factory=list, max_length=32)
+
+    @field_validator("active_job_ids")
+    @classmethod
+    def active_job_ids_are_v4(cls, value: list[str]) -> list[str]:
+        for item in value:
+            try:
+                identifier = UUID(item)
+            except ValueError as exc:
+                raise ValueError("active job IDs must be UUIDv4 values") from exc
+            if identifier.version != 4:
+                raise ValueError("active job IDs must be UUIDv4 values")
+        return value
 
 
 COMMAND_RESULT_MODELS: dict[str, type[StrictModel]] = {
@@ -369,6 +620,7 @@ COMMAND_RESULT_MODELS: dict[str, type[StrictModel]] = {
     "job.add": JobAddResult,
     "job.list": JobListResult,
     "job.get": JobGetResult,
+    "dashboard.snapshot": DashboardSnapshotResult,
     "metadata.inspect.start": InspectionResult,
     "metadata.inspect.get": InspectionResult,
     "metadata.inspect.cancel": InspectionCancelResult,
@@ -391,6 +643,7 @@ COMMAND_PARAM_MODELS: dict[str, type[StrictModel]] = {
     "job.add": JobAddParams,
     "job.list": JobListParams,
     "job.get": JobGetParams,
+    "dashboard.snapshot": DashboardSnapshotParams,
     "metadata.inspect.start": InspectStartParams,
     "metadata.inspect.get": InspectOperationParams,
     "metadata.inspect.cancel": InspectOperationParams,

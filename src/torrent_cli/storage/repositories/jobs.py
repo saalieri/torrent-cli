@@ -23,7 +23,10 @@ from torrent_cli.storage.orm import DownloadJobORM, JobEventORM
 from torrent_cli.storage.repositories.base import RepositoryBase
 
 _ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
-    JobStatus.CREATED: frozenset({JobStatus.VALIDATING, JobStatus.INTERRUPTED}),
+    # A daemon/database failure can occur after durable acceptance but before
+    # the first validation tick.  Keep this transition explicit so that such
+    # jobs are finalized rather than left transient for startup reconciliation.
+    JobStatus.CREATED: frozenset({JobStatus.VALIDATING, JobStatus.FAILED, JobStatus.INTERRUPTED}),
     JobStatus.VALIDATING: frozenset(
         {
             JobStatus.FETCHING_METADATA,
@@ -111,6 +114,33 @@ class JobRepository(RepositoryBase):
                 query = query.where(DownloadJobORM.status == status.value)
             rows = session.scalars(query.limit(limit)).all()
             return [job_from_orm(row) for row in rows]
+
+        return self._read(operation)
+
+    def list_history(
+        self, status: JobStatus | None = None, limit: int = 50
+    ) -> builtin_list[DownloadJob]:
+        terminal = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.INTERRUPTED)
+        if status is not None and status not in terminal:
+            # History is terminal-only at the repository boundary as well as
+            # in the CLI/IPC validators.  Returning an empty result avoids a
+            # surprising leak of transient jobs to future callers that bypass
+            # the command layer.
+            return []
+
+        def operation(session: Session) -> list[DownloadJob]:
+            query = (
+                select(DownloadJobORM)
+                .where(
+                    DownloadJobORM.status.in_(
+                        (status.value,)
+                        if status is not None
+                        else tuple(item.value for item in terminal)
+                    )
+                )
+                .order_by(DownloadJobORM.updated_at.desc(), DownloadJobORM.id.desc())
+            )
+            return [job_from_orm(row) for row in session.scalars(query.limit(limit)).all()]
 
         return self._read(operation)
 

@@ -13,6 +13,9 @@ class JobQueryService:
     def list_jobs(self, status: JobStatus | None = None, limit: int = 50) -> list[DownloadJob]:
         return self.jobs.list(status, limit)
 
+    def list_history(self, status: JobStatus | None = None, limit: int = 50) -> list[DownloadJob]:
+        return self.jobs.list_history(status, limit)
+
     def get_job(self, identifier: str) -> DownloadJob:
         return self.jobs.get_by_identifier(identifier)
 

@@ -9,7 +9,7 @@ from typing import cast
 from torrent_cli.config import get_daemon_log_path
 from torrent_cli.daemon.settings import DaemonSettings
 from torrent_cli.ipc.client import IpcClient
-from torrent_cli.ipc.endpoint import read_endpoint
+from torrent_cli.ipc.endpoint import read_endpoint, remove_stale_endpoint_if_dead
 from torrent_cli.ipc.errors import (
     DaemonError,
     DaemonShutdownError,
@@ -17,6 +17,8 @@ from torrent_cli.ipc.errors import (
     DaemonUnavailableError,
     InvalidIpcResponseError,
     IpcRequestTimeoutError,
+    IpcResponseLostError,
+    ProtocolMismatchError,
 )
 
 
@@ -53,9 +55,16 @@ class DaemonLauncher:
             )
             if result.get("state", "running") == "running":
                 return result
+        except ProtocolMismatchError:
+            # A crashed daemon from a previous incompatible release can leave
+            # its endpoint behind.  Recover only when the recorded process is
+            # dead; a live incompatible daemon must remain an explicit error.
+            if not remove_stale_endpoint_if_dead():
+                raise
         except (
             DaemonUnavailableError,
             IpcRequestTimeoutError,
+            IpcResponseLostError,
         ):
             pass
         log_path = get_daemon_log_path()
@@ -87,9 +96,13 @@ class DaemonLauncher:
                 result = self.ping(timeout=min(remaining, 1.0))
                 if result.get("state", "running") == "running":
                     return result
+            except ProtocolMismatchError:
+                if not remove_stale_endpoint_if_dead():
+                    raise
             except (
                 DaemonUnavailableError,
                 IpcRequestTimeoutError,
+                IpcResponseLostError,
             ):
                 # Another concurrent CLI may have won the singleton lock and
                 # is still publishing readiness. Keep waiting for that daemon
@@ -98,16 +111,40 @@ class DaemonLauncher:
         raise DaemonStartupError(f"torrent daemon failed to start; see {log_path}")
 
     def stop(self) -> bool:
+        """Stop the daemon, retaining the historical boolean API."""
+
+        stopped, _ = self.stop_result()
+        return stopped
+
+    def stop_result(self) -> tuple[bool, list[str]]:
+        """Stop the daemon and return job IDs captured at shutdown admission."""
+
         deadline = time.monotonic() + self.shutdown_timeout
+        active_job_ids: list[str] = []
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise IpcRequestTimeoutError("daemon shutdown timed out")
-            self.client.request("system.shutdown", timeout=remaining)
+            result = self.client.request("system.shutdown", timeout=remaining)
+            raw_ids = result.get("active_job_ids", [])
+            if isinstance(raw_ids, list):
+                active_job_ids = [str(item) for item in raw_ids]
         except DaemonUnavailableError:
-            return False
+            return False, []
         except IpcRequestTimeoutError as exc:
             raise DaemonShutdownError("daemon did not acknowledge shutdown") from exc
+        except IpcResponseLostError:
+            # The shutdown request may have been accepted before its response
+            # was lost.  Continue observing the endpoint within the bounded
+            # shutdown deadline; a still-running daemon will time out cleanly.
+            pass
+        except ProtocolMismatchError:
+            # Treat a protocol-mismatched endpoint as stopped only when its
+            # recorded daemon has exited.  A live old daemon remains an
+            # explicit UNSUPPORTED_PROTOCOL error.
+            if remove_stale_endpoint_if_dead():
+                return False, []
+            raise
         except DaemonError as exc:
             if exc.code != "DAEMON_STOPPING":
                 raise
@@ -116,7 +153,7 @@ class DaemonLauncher:
                 remaining = deadline - time.monotonic()
                 self.ping(timeout=min(remaining, 1.0))
             except DaemonUnavailableError:
-                return True
+                return True, active_job_ids
             except IpcRequestTimeoutError:
                 pass
             except InvalidIpcResponseError:
@@ -124,16 +161,25 @@ class DaemonLauncher:
                 # its listener after acknowledging shutdown. Keep polling
                 # within the bounded shutdown deadline.
                 pass
+            except IpcResponseLostError:
+                # The listener can close while the final ping is in flight.
+                pass
             time.sleep(0.1)
         raise DaemonShutdownError("torrent daemon did not stop cleanly")
 
     def restart(self) -> dict[str, object]:
-        self.stop()
+        self.stop_result()
         return self.start()
 
     def status(self) -> dict[str, object]:
         try:
             endpoint = read_endpoint()
+        except ProtocolMismatchError:
+            # A stale endpoint from a crashed older release is equivalent to
+            # no daemon.  Never hide a live incompatible daemon, however.
+            if remove_stale_endpoint_if_dead():
+                return {"state": "stopped"}
+            raise
         except ValueError as exc:
             raise InvalidIpcResponseError("daemon runtime metadata is invalid") from exc
         if endpoint is None:

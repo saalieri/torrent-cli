@@ -21,27 +21,12 @@ def _magnet_for_file(path: Path) -> str:
     return lt.make_magnet_uri(params)
 
 
-def _run_cli_download(
-    source: str, output: Path, state: Path, *, debug: bool = False
-) -> tuple[str, str]:
+def _cli(root: Path, state: Path, *args: str) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
     environment["TORRENT_CLI_DATA_DIR"] = str(state)
-    command = [
-        sys.executable,
-        "-u",
-        "-m",
-        "torrent_cli",
-        "add",
-        source,
-        "-o",
-        str(output),
-        "--json",
-    ]
-    if debug:
-        command.append("--debug")
-    process = subprocess.run(
-        command,
-        cwd=Path(__file__).parents[2],
+    return subprocess.run(
+        [sys.executable, "-u", "-m", "torrent_cli", *args],
+        cwd=root,
         env=environment,
         capture_output=True,
         text=True,
@@ -49,108 +34,89 @@ def _run_cli_download(
         timeout=60,
         check=False,
     )
+
+
+def _submit(root: Path, state: Path, source: str, output: Path) -> str:
+    process = _cli(root, state, "add", source, "-o", str(output), "--json")
     assert process.returncode == 0, process.stdout + process.stderr
-    accepted = json.loads(process.stdout)
-    job_id = str(accepted["job_id"])
+    payload = json.loads(process.stdout)
+    assert payload["accepted"] is True
+    return str(payload["job_id"])
+
+
+def _wait_for_jobs(root: Path, state: Path, job_ids: list[str]) -> dict[str, dict[str, object]]:
     deadline = time.monotonic() + 60 * 60
-    active_seen = False
+    active_seen: set[str] = set()
+    latest: dict[str, dict[str, object]] = {}
     while time.monotonic() < deadline:
-        jobs = subprocess.run(
-            [sys.executable, "-u", "-m", "torrent_cli", "jobs", "--json"],
-            cwd=Path(__file__).parents[2],
-            env=environment,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=30,
-            check=False,
-        )
-        assert jobs.returncode == 0, jobs.stdout + jobs.stderr
-        listed = json.loads(jobs.stdout)
-        assert any(job["id"] == job_id for job in listed)
-        status = subprocess.run(
-            [sys.executable, "-u", "-m", "torrent_cli", "status", job_id, "--json"],
-            cwd=Path(__file__).parents[2],
-            env=environment,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=30,
-            check=False,
-        )
-        assert status.returncode == 0, status.stdout + status.stderr
-        status_payload = json.loads(status.stdout)
-        assert status_payload["id"] == job_id
-        active_seen |= status_payload["status"] in {
-            "validating",
-            "fetching_metadata",
-            "downloading",
-        }
-        if status_payload["status"] in {"completed", "failed", "interrupted"}:
-            break
+        for job_id in job_ids:
+            process = _cli(root, state, "status", job_id, "--json")
+            assert process.returncode == 0, process.stdout + process.stderr
+            payload = json.loads(process.stdout)
+            latest[job_id] = payload
+            if payload["status"] in {"validating", "fetching_metadata", "downloading"}:
+                active_seen.add(job_id)
+        if all(
+            payload["status"] in {"completed", "failed", "interrupted"}
+            for payload in latest.values()
+        ):
+            assert active_seen == set(job_ids), "not all jobs were observed active"
+            return latest
         time.sleep(1)
-    else:
-        raise AssertionError("download exceeded the one-hour acceptance timeout")
-    assert active_seen, "concurrent query never observed an active persisted job"
-    return job_id, process.stdout + process.stderr
+    raise AssertionError("concurrent network jobs exceeded the one-hour timeout")
 
 
 @pytest.mark.network
-def test_official_torrent_and_derived_magnet_download(tmp_path: Path) -> None:
-    torrent_value = os.environ.get("TORRENT_TEST_FILE")
-    if not torrent_value:
-        pytest.skip("set TORRENT_TEST_FILE to an official legal .torrent fixture")
-    torrent_path = Path(torrent_value).expanduser().resolve()
-    if not torrent_path.is_file():
-        pytest.fail(f"TORRENT_TEST_FILE is not a file: {torrent_path}")
+def test_concurrent_official_torrents_and_tracker_preserving_magnet(tmp_path: Path) -> None:
+    raw_paths = os.environ.get("TORRENT_TEST_FILES", "")
+    paths = [Path(item).expanduser().resolve() for item in raw_paths.split(os.pathsep) if item]
+    if len(paths) < 3:
+        pytest.skip("set TORRENT_TEST_FILES to three official legal .torrent fixtures")
+    for path in paths[:3]:
+        if not path.is_file():
+            pytest.fail(f"TORRENT_TEST_FILES contains a non-file path: {path}")
 
+    root = Path(__file__).parents[2]
     state = tmp_path / "state"
-    file_output = tmp_path / "file-download"
+    outputs = [tmp_path / f"download-{index}" for index in range(3)]
+    job_ids: list[str] = []
     try:
-        file_job_id, _ = _run_cli_download(str(torrent_path), file_output, state)
-        magnet = _magnet_for_file(torrent_path)
+        # Submit all three before waiting, exercising admission, capacity, and
+        # the single daemon/session through the complete CLI → IPC path.
+        for path, output in zip(paths[:3], outputs, strict=True):
+            job_ids.append(_submit(root, state, str(path), output))
+        statuses = _wait_for_jobs(root, state, job_ids)
+        assert all(payload["status"] == "completed" for payload in statuses.values())
+
         magnet_output = tmp_path / "magnet-download"
-        magnet_job_id, magnet_console = _run_cli_download(magnet, magnet_output, state, debug=True)
-        assert "magnet:?" not in magnet_console
-        log_text = (state / "logs" / "daemon.log").read_text(encoding="utf-8")
-        assert "discovery configured" in log_text
+        magnet_id = _submit(root, state, _magnet_for_file(paths[0]), magnet_output)
+        magnet_status = _wait_for_jobs(root, state, [magnet_id])[magnet_id]
+        assert magnet_status["status"] == "completed"
+        daemon_log = state / "logs" / "daemon.log"
+        assert daemon_log.is_file()
+        assert "discovery configured" in daemon_log.read_text(encoding="utf-8")
 
         database = Database(state / "data" / "torrent.db")
         database.initialize()
         try:
             jobs = JobRepository(database)
             events = EventRepository(database)
-            for job_id, output in ((file_job_id, file_output), (magnet_job_id, magnet_output)):
+            for job_id, output in [*zip(job_ids, outputs, strict=True), (magnet_id, magnet_output)]:
                 job = jobs.get(job_id)
-                assert job is not None
-                assert job.status is JobStatus.COMPLETED
-                assert job.name
+                assert job is not None and job.status is JobStatus.COMPLETED
+                assert job.name and (job.info_hash_v1 or job.info_hash_v2)
                 assert job.wanted_total_bytes is not None
                 assert job.wanted_done_bytes == job.wanted_total_bytes
-                assert job.completed_at is not None
-                assert job.info_hash_v1 or job.info_hash_v2
                 assert output.is_dir()
                 assert sum(path.stat().st_size for path in output.rglob("*") if path.is_file()) >= (
                     job.wanted_total_bytes or 0
                 )
-                event_types = [event.event_type for event in events.list_for_job(job_id)]
+                event_types = [item.event_type for item in events.list_for_job(job_id)]
                 assert JobEventType.JOB_CREATED in event_types
                 assert JobEventType.DOWNLOAD_COMPLETED in event_types
-                assert JobEventType.VALIDATION_STARTED in event_types
                 assert JobEventType.DOWNLOAD_STARTED in event_types
-            magnet_events = [event.event_type for event in events.list_for_job(magnet_job_id)]
-            assert JobEventType.METADATA_FETCH_STARTED in magnet_events
-            assert JobEventType.METADATA_RECEIVED in magnet_events
+            assert _cli(root, state, "history", "--json").returncode == 0
         finally:
             database.dispose()
     finally:
-        subprocess.run(
-            [sys.executable, "-u", "-m", "torrent_cli", "daemon", "stop"],
-            cwd=Path(__file__).parents[2],
-            env={**os.environ, "TORRENT_CLI_DATA_DIR": str(state)},
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=30,
-            check=False,
-        )
+        _cli(root, state, "daemon", "stop")

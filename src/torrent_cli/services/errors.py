@@ -28,6 +28,8 @@ def error_code_for(error: BaseException) -> JobErrorCode:
     if isinstance(error, MetadataUnavailableError):
         return JobErrorCode.METADATA_TIMEOUT
     if isinstance(error, TorrentEngineError):
+        if "already active" in str(error).lower():
+            return JobErrorCode.TORRENT_ALREADY_ACTIVE
         return JobErrorCode.TORRENT_ENGINE_ERROR
     if isinstance(error, StorageError):
         return JobErrorCode.DATABASE_ERROR

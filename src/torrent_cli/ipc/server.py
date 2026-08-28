@@ -47,7 +47,11 @@ class IpcServer:
         request_timeout: float = 5.0,
     ) -> None:
         self.commands = commands
-        self.key = key or load_or_create_key()
+        # An explicitly supplied key (including an invalid empty value) must
+        # be validated rather than silently replaced with the on-disk key.
+        # This keeps authentication failures deterministic for tests and
+        # callers constructing an isolated listener.
+        self.key = key if key is not None else load_or_create_key()
         if len(self.key) != 32:
             raise ValueError("IPC authentication key must be exactly 32 bytes")
         if host != "127.0.0.1":

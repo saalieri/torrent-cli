@@ -66,6 +66,9 @@ def configure_daemon_logging(debug: bool = False) -> logging.Logger:
     destination.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("torrent_cli.daemon")
     logger.setLevel(logging.DEBUG if debug else logging.INFO)
+    # The detached process must never leak diagnostics (including noisy
+    # dropped-alert messages) through the root/lastResort handler to a user's
+    # console.  Rich is the only foreground status renderer.
     logger.propagate = False
     for handler in list(logger.handlers):
         logger.removeHandler(handler)

@@ -55,5 +55,5 @@ def run_jobs(status: str | None, limit: int, json_output: bool) -> None:
         typer.echo(jobs_json(jobs))
     else:
         if offline:
-            typer.echo("Daemon Offline — showing persisted state.", err=True)
+            typer.echo("Daemon offline - showing persisted state.", err=True)
         render_jobs(Console(), jobs)

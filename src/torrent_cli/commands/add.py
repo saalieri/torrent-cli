@@ -32,7 +32,7 @@ def run_add(
             "download_limit": settings.download_limit,
             "upload_limit": settings.upload_limit,
             "connections": settings.max_connections,
-            "listen_port": settings.listen_port_start,
+            "listen_port": settings.requested_listen_port,
             "metadata_timeout": settings.metadata_timeout,
             "no_dht": not settings.enable_dht,
             "no_pex": not settings.enable_pex,

@@ -14,7 +14,7 @@ from torrent_cli.storage.repositories.jobs import JobRepository
 ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     # Accepted daemon jobs may be interrupted before the first validation tick
     # (for example when the daemon is stopped immediately after submission).
-    JobStatus.CREATED: frozenset({JobStatus.VALIDATING, JobStatus.INTERRUPTED}),
+    JobStatus.CREATED: frozenset({JobStatus.VALIDATING, JobStatus.FAILED, JobStatus.INTERRUPTED}),
     JobStatus.VALIDATING: frozenset(
         {
             JobStatus.FETCHING_METADATA,
@@ -150,14 +150,21 @@ class JobLifecycleService:
         )
         return self.jobs.fail(job.id, job.status, code, message, event, progress)
 
-    def interrupt(self, job: DownloadJob, progress: DownloadProgress | None = None) -> DownloadJob:
+    def interrupt(
+        self,
+        job: DownloadJob,
+        progress: DownloadProgress | None = None,
+        *,
+        event_type: JobEventType = JobEventType.DOWNLOAD_INTERRUPTED,
+        message: str = "Download interrupted by user",
+    ) -> DownloadJob:
         event = JobEvent(
             id=0,
             job_id=job.id,
-            event_type=JobEventType.DOWNLOAD_INTERRUPTED,
+            event_type=event_type,
             from_status=job.status,
             to_status=JobStatus.INTERRUPTED,
-            message="Download interrupted by user",
+            message=message,
             details=None,
             created_at=datetime.now(UTC),
         )

@@ -17,8 +17,10 @@ from torrent_cli.commands.daemon import (
     run_status as run_daemon_status,
 )
 from torrent_cli.commands.download import make_settings, run_download, run_inspect
+from torrent_cli.commands.history import run_history
 from torrent_cli.commands.jobs import run_jobs
 from torrent_cli.commands.status import run_status
+from torrent_cli.commands.watch import run_watch
 from torrent_cli.engine.alerts import redact_sensitive
 from torrent_cli.exceptions.storage import DatabaseUnavailableError, StorageError
 from torrent_cli.exceptions.torrent import (
@@ -35,10 +37,23 @@ from torrent_cli.ipc.errors import DaemonError, DaemonUnavailableError, IpcError
 app = typer.Typer(
     name="torrent",
     help="Local daemon-backed BitTorrent downloader.",
+    epilog=(
+        "If a command reports 'unsupported daemon protocol version', update the "
+        "CLI, stop any older daemon, and remove only a stale runtime/daemon.json "
+        "whose recorded PID is no longer running. All terminals share this "
+        "per-user endpoint."
+    ),
     no_args_is_help=True,
     add_completion=False,
 )
-daemon_app = typer.Typer(name="daemon", help="Manage the background torrent daemon.")
+daemon_app = typer.Typer(
+    name="daemon",
+    help="Manage the background torrent daemon.",
+    epilog=(
+        "Protocol mismatch recovery: stop the older daemon first. If its PID is "
+        "gone, remove runtime/daemon.json (not daemon.lock) and start again."
+    ),
+)
 app.add_typer(daemon_app)
 
 
@@ -82,6 +97,8 @@ def _run(command: Callable[[], None]) -> None:
     except DaemonError as exc:
         code = {
             "DAEMON_BUSY": 11,
+            "ACTIVE_DOWNLOAD_LIMIT_REACHED": 11,
+            "TORRENT_ALREADY_ACTIVE": 11,
             "DAEMON_STOPPING": 11,
             "DAEMON_UNAVAILABLE": 10,
             "DAEMON_STARTUP_FAILED": 13,
@@ -92,6 +109,11 @@ def _run(command: Callable[[], None]) -> None:
             "DATABASE_ERROR": 1,
         }.get(exc.code, 12)
         typer.echo(f"ERROR: {redact_sensitive(exc.message)}", err=True)
+        details = getattr(exc, "details", None)
+        if isinstance(details, dict):
+            for key, value in details.items():
+                if value is not None:
+                    typer.echo(f"{str(key).replace('_', ' ').title():<14}{value}", err=True)
         raise typer.Exit(code=code) from None
     except IpcError as exc:
         typer.echo(f"ERROR: {redact_sensitive(str(exc))}", err=True)
@@ -115,7 +137,9 @@ def download(
         int, typer.Option(min=0, help="Upload limit in bytes/second; 0 is unlimited.")
     ] = 0,
     connections: Annotated[int, typer.Option(min=1, help="Maximum peer connections.")] = 250,
-    listen_port: Annotated[int, typer.Option(min=1, max=65535, help="First listen port.")] = 6881,
+    listen_port: Annotated[
+        int | None, typer.Option(min=1, max=65535, help="Listen port (daemon default: 6881).")
+    ] = None,
     metadata_timeout: Annotated[
         float, typer.Option(min=0.001, help="Magnet metadata timeout in seconds.")
     ] = 300.0,
@@ -158,7 +182,7 @@ def add(
     download_limit: Annotated[int, typer.Option(min=0)] = 0,
     upload_limit: Annotated[int, typer.Option(min=0)] = 0,
     connections: Annotated[int, typer.Option(min=1)] = 250,
-    listen_port: Annotated[int, typer.Option(min=1, max=65535)] = 6881,
+    listen_port: Annotated[int | None, typer.Option(min=1, max=65535)] = None,
     metadata_timeout: Annotated[float, typer.Option(min=0.001)] = 300.0,
     no_dht: Annotated[bool, typer.Option("--no-dht")] = False,
     no_pex: Annotated[bool, typer.Option("--no-pex")] = False,
@@ -206,7 +230,29 @@ def status(
     _run(lambda: run_status(job_id, json_output, events))
 
 
-@daemon_app.command("start")
+@app.command("watch")
+def watch(
+    interval: Annotated[float, typer.Option(min=0.5, max=60.0)] = 1.0,
+    completed: Annotated[int, typer.Option(min=0, max=20)] = 5,
+) -> None:
+    _run(lambda: run_watch(interval, completed))
+
+
+@app.command("history")
+def history(
+    status: Annotated[str | None, typer.Option(help="Filter terminal status.")] = None,
+    limit: Annotated[int, typer.Option(min=1, max=1000)] = 50,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable JSON.")
+    ] = False,
+) -> None:
+    _run(lambda: run_history(status, limit, json_output))
+
+
+@daemon_app.command(
+    "start",
+    help="Start the daemon; stale endpoints from crashed older versions are recovered safely.",
+)
 def daemon_start() -> None:
     _run(run_start)
 

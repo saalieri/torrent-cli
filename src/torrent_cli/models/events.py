@@ -1,6 +1,10 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from torrent_cli.engine.handles import TorrentHandleRef
 
 
 class EventSeverity(StrEnum):
@@ -35,7 +39,16 @@ class EngineEvent:
     severity: EventSeverity
     message: str
     occurred_at: datetime
+    handle_ref: "TorrentHandleRef | None" = None
+    job_id: str | None = None
 
     @classmethod
-    def now(cls, kind: EngineEventType, severity: EventSeverity, message: str) -> "EngineEvent":
-        return cls(kind, severity, message, datetime.now(UTC))
+    def now(
+        cls,
+        kind: EngineEventType,
+        severity: EventSeverity,
+        message: str,
+        handle_ref: "TorrentHandleRef | None" = None,
+        job_id: str | None = None,
+    ) -> "EngineEvent":
+        return cls(kind, severity, message, datetime.now(UTC), handle_ref, job_id)

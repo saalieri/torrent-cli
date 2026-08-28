@@ -10,8 +10,8 @@ from torrent_cli.models.job import DownloadJob, JobEvent, JobStatus
 from torrent_cli.utils.formatting import format_bytes, format_percentage, format_rate
 
 
-def render_jobs(console: Console, jobs: list[DownloadJob]) -> None:
-    console.print("[bold]Torrent Jobs[/bold]")
+def render_jobs(console: Console, jobs: list[DownloadJob], title: str = "Torrent Jobs") -> None:
+    console.print(f"[bold]{title}[/bold]")
     table = Table(show_header=True, header_style="bold")
     table.add_column("ID")
     table.add_column("Name")

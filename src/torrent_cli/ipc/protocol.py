@@ -7,14 +7,19 @@ from pydantic import ValidationError
 
 from torrent_cli import __version__
 from torrent_cli.ipc.errors import InvalidIpcResponseError, ProtocolMismatchError
-from torrent_cli.ipc.schemas import MAX_IPC_MESSAGE_BYTES, IpcRequest, IpcResponse
+from torrent_cli.ipc.schemas import (
+    IPC_PROTOCOL_VERSION,
+    MAX_IPC_MESSAGE_BYTES,
+    IpcRequest,
+    IpcResponse,
+)
 
 
 def build_request(
     command: str,
     params: dict[str, object] | None = None,
     *,
-    protocol_version: int = 1,
+    protocol_version: int = IPC_PROTOCOL_VERSION,
 ) -> IpcRequest:
     return IpcRequest(
         protocol_version=protocol_version,
@@ -36,7 +41,7 @@ def decode_request(
     payload: bytes,
     *,
     max_bytes: int = MAX_IPC_MESSAGE_BYTES,
-    protocol_version: int = 1,
+    protocol_version: int = IPC_PROTOCOL_VERSION,
 ) -> IpcRequest:
     if len(payload) > max_bytes:
         raise InvalidIpcResponseError("IPC request exceeds the 1 MiB limit")
@@ -61,7 +66,7 @@ def decode_response(
     request_id: UUID,
     *,
     max_bytes: int = MAX_IPC_MESSAGE_BYTES,
-    protocol_version: int = 1,
+    protocol_version: int = IPC_PROTOCOL_VERSION,
 ) -> IpcResponse:
     if len(payload) > max_bytes:
         raise InvalidIpcResponseError("IPC response exceeds the 1 MiB limit")
@@ -69,8 +74,8 @@ def decode_response(
         response = IpcResponse.model_validate_json(payload)
     except (ValidationError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise InvalidIpcResponseError("invalid IPC response") from exc
-    if response.request_id != request_id:
-        raise InvalidIpcResponseError("IPC response request ID does not match")
     if response.protocol_version != protocol_version:
         raise ProtocolMismatchError("unsupported IPC protocol version")
+    if response.request_id != request_id:
+        raise InvalidIpcResponseError("IPC response request ID does not match")
     return response

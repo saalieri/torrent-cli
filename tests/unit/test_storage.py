@@ -105,6 +105,7 @@ def test_lifecycle_transitions_and_terminal_rejection(database: Database) -> Non
     ("initial", "target"),
     [
         (JobStatus.CREATED, JobStatus.VALIDATING),
+        (JobStatus.CREATED, JobStatus.FAILED),
         (JobStatus.VALIDATING, JobStatus.FETCHING_METADATA),
         (JobStatus.VALIDATING, JobStatus.DOWNLOADING),
         (JobStatus.VALIDATING, JobStatus.FAILED),
