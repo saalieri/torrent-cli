@@ -1,33 +1,34 @@
 from __future__ import annotations
 
-import tempfile
 import time
 from pathlib import Path
 
+import libtorrent as lt
+
+from torrent_cli.commands.add import run_add
 from torrent_cli.config import configure_logging
-from torrent_cli.engine.client import TorrentEngine
+from torrent_cli.engine.client import metadata_from_info
 from torrent_cli.engine.settings import TorrentSettings
 from torrent_cli.engine.source import parse_torrent_source
-from torrent_cli.exceptions.torrent import MetadataUnavailableError, TorrentCliError
-from torrent_cli.models.events import EngineEvent, EngineEventType, EventSeverity
+from torrent_cli.exceptions.torrent import InvalidTorrentError, MetadataUnavailableError
 from torrent_cli.models.source import TorrentSourceType
+from torrent_cli.models.torrent import InfoHashes, TorrentMetadata
 from torrent_cli.ui.console import ConsoleUi
-from torrent_cli.utils.paths import resolve_output_directory
 
 
 def make_settings(
     download_limit: int,
     upload_limit: int,
     connections: int,
-    listen_port: int,
+    listen_port: int | None,
     metadata_timeout: float,
     no_dht: bool,
     no_pex: bool,
     no_lsd: bool,
 ) -> TorrentSettings:
     return TorrentSettings(
-        listen_port_start=listen_port,
-        listen_port_end=min(listen_port + 10, 65535),
+        listen_port_start=listen_port or 6881,
+        listen_port_end=min((listen_port or 6881) + 10, 65535),
         enable_dht=not no_dht,
         enable_pex=not no_pex,
         enable_lsd=not no_lsd,
@@ -35,15 +36,8 @@ def make_settings(
         download_limit=download_limit,
         upload_limit=upload_limit,
         metadata_timeout=metadata_timeout,
+        requested_listen_port=listen_port,
     )
-
-
-def _raise_fatal(events: list[EngineEvent], metadata_phase: bool = False) -> None:
-    for event in events:
-        if event.severity is EventSeverity.FATAL:
-            if metadata_phase and event.kind is EngineEventType.METADATA_FAILED:
-                raise MetadataUnavailableError(event.message)
-            raise TorrentCliError(event.message)
 
 
 def run_download(
@@ -52,49 +46,11 @@ def run_download(
     settings: TorrentSettings,
     debug: bool,
     ui: ConsoleUi | None = None,
+    json_output: bool = False,
 ) -> None:
-    source = parse_torrent_source(source_value)
-    output_directory = resolve_output_directory(output)
-    logger = configure_logging(debug)
-    engine = TorrentEngine(settings, logger)
-    view = ui or ConsoleUi()
-    source_label = "Magnet URI" if source.type is TorrentSourceType.MAGNET else str(source.value)
-    source_type = "Magnet" if source.type is TorrentSourceType.MAGNET else "Torrent File"
-    view.startup(source_label, source_type, str(output_directory))
-    started = time.monotonic()
-    try:
-        engine.start(source, output_directory)
-        metadata = engine.get_metadata()
-        if source.type is TorrentSourceType.MAGNET:
-            while metadata is None:
-                events = engine.process_alerts()
-                for event in events:
-                    view.event(event)
-                _raise_fatal(events, metadata_phase=True)
-                if time.monotonic() - started >= settings.metadata_timeout:
-                    raise MetadataUnavailableError("timed out waiting for torrent metadata")
-                view.metadata_waiting(time.monotonic() - started, engine.get_progress())
-                time.sleep(settings.poll_interval)
-                metadata = engine.get_metadata()
-            view.stop_live()
-            view.metadata(metadata)
-            engine.enable_payload_download()
-        elif metadata is not None:
-            view.metadata(metadata)
-
-        while not engine.is_complete():
-            events = engine.process_alerts()
-            for event in events:
-                view.event(event)
-            _raise_fatal(events)
-            view.download(engine.get_progress())
-            time.sleep(settings.poll_interval)
-        progress = engine.get_progress()
-        if metadata is not None:
-            view.completed(metadata, progress, str(output_directory))
-    finally:
-        view.stop_live()
-        engine.shutdown()
+    del ui
+    configure_logging(debug)
+    run_add(source_value, output, settings, debug, json_output)
 
 
 def run_inspect(source_value: str, debug: bool, ui: ConsoleUi | None = None) -> None:
@@ -102,24 +58,51 @@ def run_inspect(source_value: str, debug: bool, ui: ConsoleUi | None = None) -> 
     view = ui or ConsoleUi()
     logger = configure_logging(debug)
     settings = TorrentSettings()
-    engine = TorrentEngine(settings, logger)
-    with tempfile.TemporaryDirectory(prefix="torrent-cli-inspect-") as directory:
+    if source.type is TorrentSourceType.FILE:
         try:
-            engine.start(source, Path(directory), metadata_only=True)
-            started = time.monotonic()
-            metadata = engine.get_metadata()
-            while metadata is None:
-                events = engine.process_alerts()
-                for event in events:
-                    view.event(event)
-                _raise_fatal(events, metadata_phase=True)
-                if time.monotonic() - started >= settings.metadata_timeout:
-                    raise MetadataUnavailableError("timed out waiting for torrent metadata")
-                view.metadata_waiting(time.monotonic() - started, engine.get_progress())
-                time.sleep(settings.poll_interval)
-                metadata = engine.get_metadata()
-            view.stop_live()
-            view.metadata(metadata)
-        finally:
-            view.stop_live()
-            engine.shutdown()
+            metadata = metadata_from_info(lt.load_torrent_file(str(source.value)).ti)
+        except Exception as exc:
+            raise InvalidTorrentError(f"unable to load torrent metadata: {exc}") from exc
+        view.metadata(metadata)
+        return
+
+    from torrent_cli.daemon.launcher import DaemonLauncher
+    from torrent_cli.ipc.client import IpcClient
+
+    DaemonLauncher().start()
+    result = IpcClient().request(
+        "metadata.inspect.start",
+        {
+            "source_type": "magnet",
+            "source_value": str(source.value),
+            "settings": {"debug": debug},
+        },
+    )
+    inspection_id = result["inspection_id"]
+    started = time.monotonic()
+    try:
+        while True:
+            result = IpcClient().request("metadata.inspect.get", {"inspection_id": inspection_id})
+            if result.get("state") == "complete":
+                raw = result["metadata"]
+                view.metadata(
+                    TorrentMetadata(
+                        name=raw["name"],
+                        total_size=raw["total_size"],
+                        file_count=raw["file_count"],
+                        piece_count=raw["piece_count"],
+                        info_hashes=InfoHashes(**raw["info_hashes"]),
+                        tracker_count=raw["tracker_count"],
+                    )
+                )
+                return
+            if result.get("state") == "failed":
+                raise MetadataUnavailableError(result.get("error", "metadata unavailable"))
+            if time.monotonic() - started >= settings.metadata_timeout + 5:
+                raise MetadataUnavailableError("timed out waiting for torrent metadata")
+            time.sleep(settings.poll_interval)
+    finally:
+        try:
+            IpcClient().request("metadata.inspect.cancel", {"inspection_id": inspection_id})
+        except Exception:
+            logger.debug("unable to cancel metadata inspection", exc_info=True)

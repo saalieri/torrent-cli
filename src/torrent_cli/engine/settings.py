@@ -17,6 +17,7 @@ class TorrentSettings:
     upload_limit: int = 0
     metadata_timeout: float = 300.0
     poll_interval: float = 1.0
+    requested_listen_port: int | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= self.listen_port_start <= 65535:

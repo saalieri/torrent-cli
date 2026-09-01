@@ -1,3 +1,10 @@
+from torrent_cli.exceptions.storage import (
+    AmbiguousJobIdError,
+    DatabaseUnavailableError,
+    InvalidStateTransitionError,
+    JobNotFoundError,
+    StorageError,
+)
 from torrent_cli.exceptions.torrent import (
     ConfigurationError,
     InsufficientDiskSpaceError,
@@ -18,4 +25,9 @@ __all__ = [
     "OutputDirectoryError",
     "TorrentCliError",
     "TorrentEngineError",
+    "StorageError",
+    "DatabaseUnavailableError",
+    "JobNotFoundError",
+    "AmbiguousJobIdError",
+    "InvalidStateTransitionError",
 ]

@@ -5,6 +5,7 @@ from rich.live import Live
 from rich.table import Table
 
 from torrent_cli.models.events import EngineEvent, EventSeverity
+from torrent_cli.models.job import DownloadJob
 from torrent_cli.models.progress import DownloadProgress, TorrentState
 from torrent_cli.models.torrent import TorrentMetadata
 from torrent_cli.utils.formatting import (
@@ -20,6 +21,9 @@ class ConsoleUi:
     def __init__(self, console: Console | None = None) -> None:
         self.console = console or Console()
         self._live: Live | None = None
+
+    def job_created(self, job_id: str) -> None:
+        self.console.print(f"Job created: {job_id}", markup=False)
 
     def startup(self, source_label: str, source_type: str, output: str) -> None:
         self.console.print("[bold]Torrent CLI[/bold]\n")
@@ -75,13 +79,35 @@ class ConsoleUi:
             style = "cyan"
         self.console.print(event.message, style=style, markup=False)
 
-    def completed(self, metadata: TorrentMetadata, progress: DownloadProgress, output: str) -> None:
+    def completed(
+        self,
+        job_id: str,
+        job: DownloadJob,
+        progress: DownloadProgress,
+        output: str,
+    ) -> None:
         self.stop_live()
         self.console.print("\n[bold green]Download complete.[/bold green]")
-        self.console.print(f"Name          {metadata.name}", markup=False)
-        self.console.print(f"Size          {format_bytes(metadata.total_size)}", markup=False)
+        self.console.print(f"Job ID        {job_id}", markup=False)
+        self.console.print(f"Name          {job.name or '(unnamed torrent)'}", markup=False)
+        self.console.print(
+            f"Size          {format_bytes(job.wanted_total_bytes or 0)}", markup=False
+        )
         self.console.print(f"Output        {output}", markup=False)
         self.console.print(f"Average Speed {format_rate(progress.download_rate)}", markup=False)
+
+    def interrupted(self, job_id: str, progress: DownloadProgress | None) -> None:
+        self.stop_live()
+        self.console.print("\n[yellow]Download interrupted.[/yellow]")
+        self.console.print(f"Job ID       {job_id}", markup=False)
+        if progress is not None:
+            self.console.print(
+                f"Downloaded   {format_bytes(progress.downloaded_bytes)}", markup=False
+            )
+
+    def failed(self, job_id: str, message: str) -> None:
+        self.stop_live()
+        self.console.print(f"Job {job_id} failed: {message}", style="red", markup=False)
 
     def stop_live(self) -> None:
         if self._live is not None:

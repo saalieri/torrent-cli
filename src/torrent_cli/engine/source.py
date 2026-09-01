@@ -19,9 +19,14 @@ def parse_torrent_source(value: str) -> TorrentSource:
         return TorrentSource(TorrentSourceType.MAGNET, value)
 
     path = Path(value).expanduser()
-    if not path.exists():
+    try:
+        exists = path.exists()
+        is_file = path.is_file()
+    except OSError as exc:
+        raise InvalidTorrentError(f"unable to inspect torrent source {path}: {exc}") from exc
+    if not exists:
         raise InvalidTorrentError(f"torrent file does not exist: {path}")
-    if not path.is_file():
+    if not is_file:
         raise InvalidTorrentError(f"torrent source is not a regular file: {path}")
     try:
         with path.open("rb"):
